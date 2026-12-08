@@ -2,7 +2,7 @@
 
 Reads CONTRACTS_DIR (written by `manage.py sync_contracts`, or point it straight at
 landchain-contracts/shared): abi/<Name>.json and deployments.local.json keyed by chain id.
-The four *_ADDRESS variables and START_BLOCK override the file (useful on Sepolia).
+The three *_ADDRESS variables and START_BLOCK override the file (useful on Sepolia).
 """
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ from pathlib import Path
 
 from django.conf import settings
 
-NAMES = ("LandAccessControl", "IdentityRegistry", "TitleRegistry", "FeeLedger")
+NAMES = ("LandAccessControl", "IdentityRegistry", "TitleRegistry")
 ENV_ADDRESS = {"LandAccessControl": "LAND_ACCESS_CONTROL_ADDRESS", "IdentityRegistry": "IDENTITY_REGISTRY_ADDRESS",
-               "TitleRegistry": "TITLE_REGISTRY_ADDRESS", "FeeLedger": "FEE_LEDGER_ADDRESS"}
+               "TitleRegistry": "TITLE_REGISTRY_ADDRESS"}
 
 
 class ContractsMissing(Exception):

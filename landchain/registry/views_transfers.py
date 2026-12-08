@@ -137,6 +137,9 @@ class TransfersDetailApproveView(APIView):
     @idempotent
     def post(self, request, id, *args, **kwargs):
         t = _transfer(id)
+        if t.decision == 0 and not transfer_fee_recorded(t):
+            from .views_applications import fees_missing
+            raise fees_missing("Transfer")
         intent = service.write(
             signer="registrar", contract="TitleRegistry", function="approveTransfer", args=[t.transfer_id],
             label=f"TRF-{t.transfer_id}", success="Transfer approved: title moved to the new owner",
@@ -150,7 +153,8 @@ class TransfersDetailApproveView(APIView):
 
 
 class TransfersDetailRejectView(APIView):
-    """POST /api/v1/transfers/{id}/reject [IsRegistrar]. The reason is public on chain."""
+    """POST /api/v1/transfers/{id}/reject [IsRegistrar]. The reason is kept off chain (OfficerAction) and sent
+    to the owner; the chain records only that the transfer was rejected."""
 
     permission_classes = [IsRegistrar]
     forbidden_message = "Only the registrar can reject a transfer"
@@ -163,8 +167,8 @@ class TransfersDetailRejectView(APIView):
                              field_errors={"reason": ["A reason (1 to 280 characters) is required to reject"]})
         t = _transfer(id)
         intent = service.write(
-            signer="registrar", contract="TitleRegistry", function="rejectTransfer", args=[t.transfer_id, reason],
-            label=f"TRF-{t.transfer_id}, \"{reason}\"", success="Transfer rejected", by=viewer(request),
+            signer="registrar", contract="TitleRegistry", function="rejectTransfer", args=[t.transfer_id],
+            label=f"TRF-{t.transfer_id}", success="Transfer rejected", by=viewer(request),
             target=f"TRF-{t.transfer_id}", note=reason, request=request,
             idempotency_key=request.headers.get("Idempotency-Key"))
 

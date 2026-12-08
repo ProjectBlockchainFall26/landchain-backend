@@ -1,6 +1,7 @@
 """Projection models for `registry` (task C2, spec 7.2). Written only by the indexer; API views never write here.
 
-Every row can be rebuilt from the contracts' view functions (`POST /admin/indexer/resync`).
+Every row can be rebuilt from the contracts' view functions (`POST /admin/indexer/resync`) plus the off-chain
+`ParcelRecord` rows (E10): the chain keeps only each parcel's id, boundary, owners, status and record hash.
 """
 from django.contrib.gis.db import models as gis
 from django.contrib.postgres.fields import ArrayField
@@ -56,6 +57,7 @@ class Parcel(models.Model):
     applicant_address = models.CharField(max_length=42, blank=True, default="")
     applicant_public_id = models.CharField(max_length=11, blank=True, default="")
     token_id = models.IntegerField(null=True, blank=True)
+    record_hash = models.CharField(max_length=66, blank=True, default="", db_index=True)  # TitleRegistry recordHash
     registered_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(null=True, blank=True)
     boundary = gis.PolygonField(srid=4326, null=True, blank=True)     # GIST index by default
@@ -83,6 +85,23 @@ class Parcel(models.Model):
     @property
     def owner_public_ids(self) -> list[str]:
         return [o.public_id for o in self.owners.all()]
+
+
+class ParcelRecord(models.Model):
+    """Off-chain (E10): the details of one application. Written by the API when a citizen applies, never by the
+    indexer and never wiped on a resync. TitleRegistry stores keccak256 of `data` (see records.py)."""
+
+    record_hash = models.CharField(max_length=66, primary_key=True)
+    parcel_id = models.CharField(max_length=11, db_index=True)
+    data = models.JSONField()
+    applicant = models.ForeignKey("accounts.Profile", null=True, blank=True, on_delete=models.SET_NULL,
+                                  related_name="parcel_records")
+    applicant_address = models.CharField(max_length=42, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "parcel_record"
+        ordering = ["created_at"]
 
 
 class ParcelDoc(models.Model):

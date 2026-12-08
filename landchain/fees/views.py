@@ -3,22 +3,21 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
+from django.utils import timezone
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from landchain.chain import service
-from landchain.chain.encoding import FEE_KINDS, fee_kind_index, pesewas, receipt_hash
-from landchain.chain.views import intent_response
+from landchain.chain.encoding import FEE_KINDS, cedi, fee_kind_index, pesewas, receipt_hash
 from landchain.core import privacy
-from landchain.core.errors import Private, Validation
+from landchain.core.errors import Conflict, Private, Validation
 from landchain.core.idempotency import idempotent
 from landchain.core.ids import parse_id
 from landchain.core.permissions import IsRegistrar, Public, viewer
 from landchain.registry.selectors import current_parcel, open_transfer
 from landchain.registry.serializers import ctx_for
 
-from .models import Payment, PaymentReceipt
+from .models import Payment
 from .schedule import estimate, schedule
 from .serializers import payment_obj, payments_total
 
@@ -81,12 +80,13 @@ class ParcelsDetailPaymentsView(APIView):
         if not privacy.can_see_private(me, p):
             raise Private(PRIVATE_MSG.format(pid=p.parcel_id))
         ctx = ctx_for(request)
-        pays = list(Payment.objects.filter(record_id=p.record_id).order_by("payment_id"))
+        pays = list(Payment.objects.filter(record_hash=p.record_hash or "-").order_by("payment_id"))
         return Response({"parcel_id": p.parcel_id, "total_ghs": payments_total(pays),
                          "results": [payment_obj(x, me, ctx.people, p.parcel_id) for x in pays]})
 
     @idempotent
     def post(self, request, parcel_id, *args, **kwargs):
+        """Recorded off chain (E10): no transaction, the payment exists as soon as this answers 201."""
         d = request.data
         p = current_parcel(parcel_id, missing=f"Parcel {parcel_id.upper()} does not exist")
         kind = _kind(d.get("kind") if d.get("kind") is not None else d.get("kind_index", ""))
@@ -104,26 +104,45 @@ class ParcelsDetailPaymentsView(APIView):
         if not amount or amount <= 0:
             raise Validation("Amount must be greater than zero",
                              field_errors={"amount_ghs": ["Amount must be greater than zero"]})
-        if kind == "Transfer" and d.get("transfer_id"):
-            want = parse_id(d["transfer_id"], "TRF", what="Transfer")
+        if not p.record_hash:
+            raise Conflict(f"Parcel {p.parcel_id} has no off-chain record to attach a payment to")
+        rhash = receipt_hash(receipt_no)
+        if Payment.objects.filter(receipt_hash=rhash).exists():
+            raise Conflict("This receipt has already been recorded")
+        transfer_id = None
+        if kind == "Transfer":
             ot = open_transfer(p)
-            if ot is None or ot.transfer_id != want:
+            if ot is None:
+                raise Conflict("There is no transfer waiting for this parcel")
+            if d.get("transfer_id") and parse_id(d["transfer_id"], "TRF", what="Transfer") != ot.transfer_id:
                 raise Validation("There is no transfer waiting for this parcel",
                                  field_errors={"transfer_id": ["Must be the parcel's open transfer"]})
-        rhash = receipt_hash(receipt_no)
-        with transaction.atomic():
-            intent = service.write(
-                signer="registrar", contract="FeeLedger", function="recordPayment",
-                args=[p.record_id, fee_kind_index(kind), pesewas(amount), rhash],
-                label=f"\"{p.parcel_id}\", {kind}", success=f"{kind} receipt recorded", by=viewer(request),
-                target=p.parcel_id, note=d.get("note"), request=request,
-                idempotency_key=request.headers.get("Idempotency-Key"))
-            PaymentReceipt.objects.get_or_create(intent=intent, defaults={
-                "receipt_hash": rhash, "receipt_no": receipt_no.upper(), "consideration_ghs": consideration,
-                "note": d.get("note") or None})
+            transfer_id = ot.transfer_id
+            if Payment.objects.filter(record_hash=p.record_hash, kind=3, transfer_id=transfer_id).exists():
+                raise Conflict("The transfer fee is already recorded")
+        elif Payment.objects.filter(record_hash=p.record_hash, kind=fee_kind_index(kind)).exists():
+            raise Conflict("This fee is already recorded for the parcel")
+        me = viewer(request)
+        try:
+            with transaction.atomic():
+                pay = Payment.objects.create(
+                    record_hash=p.record_hash, kind=fee_kind_index(kind), amount_pesewas=pesewas(amount),
+                    receipt_hash=rhash, receipt_no=receipt_no.upper(), consideration_ghs=consideration,
+                    note=d.get("note") or None, payer_address=p.owner_address, payer_public_id=p.owner_public_id,
+                    recorded_by=registrar_wallet(), recorded_by_profile=me, transfer_id=transfer_id)
+        except IntegrityError:
+            raise Conflict("This receipt has already been recorded") from None
+        from landchain.notifications.service import notify
+        # Whole seconds, like the block timestamps chain notifications carry, so the inbox keeps the real order.
+        notify(kind="payment_recorded", recipient_public_id=p.owner_public_id, parcel_id=p.parcel_id,
+               link=f"/title/{p.parcel_id}", dedupe_key=f"payment:{pay.payment_id}",
+               at=timezone.now().replace(microsecond=0),
+               text=f"{kind} receipt of {cedi(pay.amount_pesewas)} recorded for {p.parcel_id}")
+        ctx = ctx_for(request)
+        return Response({"payment": payment_obj(pay, ctx.viewer, ctx.people, p.parcel_id)}, status=201)
 
-        def then():
-            pay = Payment.objects.filter(receipt_hash=rhash).first()
-            ctx = ctx_for(request)
-            return {"payment": payment_obj(pay, ctx.viewer, ctx.people, p.parcel_id) if pay else None}
-        return intent_response(request, intent, then=then)
+
+def registrar_wallet() -> str:
+    """The registrar role wallet, so a receipt shows "Lands Commission" as who recorded it."""
+    from landchain.registry.models import ChainRole
+    return ChainRole.objects.filter(role="registrar").values_list("address", flat=True).first() or ""

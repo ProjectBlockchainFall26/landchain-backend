@@ -28,6 +28,18 @@ def test_card_and_receipt_hashes():
     assert receipt_hash(" gra-sd-1 ") == receipt_hash("GRA-SD-1")
 
 
+def test_record_hash_matches_contracts_repo():
+    """E10: registry/records.py must hash exactly like landchain-contracts/scripts/record.js (same canonical JSON,
+    including non-ASCII names). The expected value was computed by record.js for this record."""
+    from landchain.registry.records import canonical, record_hash
+    r = {"version": 1, "parcel_id": "GA-BRK-0001", "holder": "Ɔdɔ Stool", "acres_x100": 620,
+         "docs": [{"sha256": "0xab", "doc_type": "Site plan"}], "salt": "0x00"}
+    assert canonical(r) == ('{"acres_x100":620,"docs":[{"doc_type":"Site plan","sha256":"0xab"}],"holder":"Ɔdɔ Stool",'
+                            '"parcel_id":"GA-BRK-0001","salt":"0x00","version":1}')
+    assert record_hash(r) == "0xc4a4d797a16a1977dc268388490bbc4ea937150ab723f6da3091739b63a68615"
+    assert record_hash({**r, "holder": "Someone else"}) != record_hash(r)
+
+
 def test_money_and_micro_degrees():
     from landchain.chain.encoding import cedi, ghs_str, pesewas, to_micro
     assert pesewas("1178") == 117800 and pesewas(Decimal("0.005")) == 1
@@ -352,3 +364,21 @@ def test_parcel_lists(parcel, api):
     assert api.get("/api/v1/parcels/next-id?prefix=GA-BRK").json() == {"parcel_id": "GA-BRK-0002"}
     s = api.get("/api/v1/stats").json()
     assert s["registered_titles"] == 1 and s["title_holders"] == 1
+
+
+def test_indexer_fills_a_record_that_arrived_late(db):
+    """E10: a parcel indexed before its off-chain record was committed gets its details on the next pass."""
+    from landchain.indexer.runner import _fill_late_records
+    from landchain.registry import records
+    from landchain.registry.models import Parcel, ParcelRecord
+    rec = records.build(parcel_id="GA-BRK-0099", interest="Leasehold", holder="Berekuso Stool", region="Eastern",
+                        location="Berekuso", plan_number="SER B9/26", gps_address="", acres_x100=512,
+                        docs=[("Site plan", "0x" + "ab" * 32)])
+    h = records.record_hash(rec)
+    Parcel.objects.create(record_id=99, parcel_id="GA-BRK-0099", owner_address="0x" + "1" * 40,
+                          owner_public_id="GH-11111111", record_hash=h)
+    ParcelRecord.objects.create(record_hash=h, parcel_id="GA-BRK-0099", data=rec)   # arrives without filling
+    _fill_late_records()
+    p = Parcel.objects.get(record_id=99)
+    assert (p.plan_number, p.acres_x100, p.interest_name) == ("SER B9/26", 512, "Leasehold")
+    assert [d.doc_type for d in p.docs.all()] == ["Site plan"]

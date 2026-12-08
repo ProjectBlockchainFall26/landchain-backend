@@ -143,6 +143,8 @@ def test_4_full_life_with_a_new_wallet(demo, api, tmp_path, settings):
     app_id = it["result"]["application_id"]
     detail = me.get(f"/api/v1/parcels/{parcel_id}").json()
     assert detail["status"] == "pending" and detail["plan_number"] == "AR 1234/26"
+    # E10: the details are off chain; the chain holds their hash, and the stored record still matches it
+    assert detail["record"]["matches"] is True and detail["record"]["hash"] == r.json()["preview"]["record_hash"]
     assert all(d["file_available"] and d["can_open"] for d in detail["documents"])
 
     # fees and approval (D4)
@@ -150,16 +152,16 @@ def test_4_full_life_with_a_new_wallet(demo, api, tmp_path, settings):
     r = reg.post(f"/api/v1/applications/{app_id}/approve?wait=true")
     assert r.status_code == 422 and r.json()["error"]["message"] == "Record the stamp duty receipt before approving"
     rno = f"GRA-SD-{uuid.uuid4().hex[:8]}"
-    r = reg.post(f"/api/v1/parcels/{parcel_id}/payments?wait=true",
+    r = reg.post(f"/api/v1/parcels/{parcel_id}/payments",
                  {"kind": "Stamp duty", "receipt_no": rno, "consideration_ghs": "60000.00"})
-    assert r.status_code == 200 and r.json()["payment"]["amount_ghs"] == "600.00"
+    assert r.status_code == 201 and r.json()["payment"]["amount_ghs"] == "600.00"   # off chain: no transaction
     assert r.json()["payment"]["receipt_no"] == rno.upper()
     # spec 17 test 6: receipt reuse
-    r = reg.post(f"/api/v1/parcels/{parcel_id}/payments?wait=true", {"kind": "Official search", "receipt_no": rno.lower()})
-    assert r.status_code == 422 and r.json()["error"]["message"] == "This receipt has already been recorded"
-    r = reg.post(f"/api/v1/parcels/{parcel_id}/payments?wait=true",
+    r = reg.post(f"/api/v1/parcels/{parcel_id}/payments", {"kind": "Official search", "receipt_no": rno.lower()})
+    assert r.status_code == 409 and r.json()["error"]["message"] == "This receipt has already been recorded"
+    r = reg.post(f"/api/v1/parcels/{parcel_id}/payments",
                  {"kind": "First registration", "receipt_no": f"LC-FR-{uuid.uuid4().hex[:8]}"})
-    assert r.status_code == 200
+    assert r.status_code == 201
     assert reg.get(f"/api/v1/applications/{app_id}").json()["can_approve"] is True
     r = reg.post(f"/api/v1/applications/{app_id}/approve?wait=true", {"note": "boundary pillars confirmed"},
                  HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()))
@@ -175,9 +177,9 @@ def test_4_full_life_with_a_new_wallet(demo, api, tmp_path, settings):
     trf = it["result"]["transfer_id"]
     r = reg.post(f"/api/v1/transfers/{trf}/approve?wait=true")
     assert r.json()["error"]["message"] == "Record the transfer fee before approving"
-    r = reg.post(f"/api/v1/parcels/{parcel_id}/payments?wait=true",
+    r = reg.post(f"/api/v1/parcels/{parcel_id}/payments",
                  {"kind": "Transfer", "receipt_no": f"LC-TR-{uuid.uuid4().hex[:8]}", "transfer_id": trf})
-    assert r.status_code == 200 and r.json()["payment"]["transfer_id"] == trf
+    assert r.status_code == 201 and r.json()["payment"]["transfer_id"] == trf
     r = reg.post(f"/api/v1/transfers/{trf}/approve?wait=true")
     assert r.status_code == 200
     owners = [o["public_id"] for o in r.json()["parcel"]["owners"]]
@@ -185,7 +187,7 @@ def test_4_full_life_with_a_new_wallet(demo, api, tmp_path, settings):
     hist = [h["type"] for h in api.get(f"/api/v1/parcels/{parcel_id}/history").json()["results"]]
     assert hist == ["Application", "Registration", "Transfer requested", "Transfer"]
     rec = me.get(f"/api/v1/parcels/{parcel_id}/receipt").json()   # past owner keeps access
-    assert len(rec["transactions"]["items"]) >= 6 and float(rec["transactions"]["owner_signed_eth"]) > 0
+    assert len(rec["transactions"]["items"]) >= 4 and float(rec["transactions"]["owner_signed_eth"]) > 0
     assert me.get(f"/api/v1/parcels/{parcel_id}").json()["viewer"]["was_owner"] is True
 
 
