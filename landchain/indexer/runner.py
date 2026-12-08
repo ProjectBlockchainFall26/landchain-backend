@@ -212,7 +212,16 @@ def run_once(max_batches: int = 50) -> dict:
                 cursor.save()
                 frm = end + 1
         confirmed = confirm_indexed(cursor.last_block, result_for=handlers.intent_result)
+        _fill_late_records()
     return {"from": start, "to": cursor.last_block, "events": n_events, "confirmed": confirmed}
+
+
+def _fill_late_records():
+    """A parcel indexed before its off-chain record was committed (e.g. records imported by seed_demo_users while
+    a pass was running) has no details yet. Fill those now that the record may exist. Cheap: only bare parcels."""
+    from landchain.registry import records
+    for p in Parcel.objects.filter(acres_x100=0).exclude(record_hash=""):
+        records.fill_parcel(p)
 
 
 def _save_block(chain_id: int, blk) -> datetime:
