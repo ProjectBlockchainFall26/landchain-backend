@@ -8,7 +8,10 @@ set -eu
 cd "$(dirname "$0")/.."
 
 [ -f .env ] || { echo "No .env here. cp .env.production.example .env and fill it in." >&2; exit 1; }
-COMPOSE="docker compose -f docker-compose.prod.yml"
+# DEPLOY_COMPOSE in .env picks the stack: docker-compose.prod.yml (default, full Celery stack on Sepolia) or
+# docker-compose.demo.yml (small droplet: Ganache, inline tasks, indexer loop).
+stack=$(sed -n 's/^DEPLOY_COMPOSE=//p' .env | tail -1)
+COMPOSE="docker compose -f ${stack:-docker-compose.prod.yml}"
 
 if [ "${1:-}" = "--pull" ]; then
   # Remember which image is live, so a later manual `docker compose up` (or a reboot) uses the same one.
