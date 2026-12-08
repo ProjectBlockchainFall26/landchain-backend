@@ -70,6 +70,11 @@ re-run on the same chain.
 
 Postman: import everything in `postman/` (see `postman/README.md`).
 
+## Deploy
+Production runs on a DigitalOcean droplet as Docker containers behind Caddy (Cloudflare in front, Supabase +
+Sepolia behind). See `docs/deploy.md`: `docker-compose.prod.yml`, `Caddyfile`, `.env.production.example`,
+`scripts/deploy.sh`.
+
 ## Branches
 - `main`: development. Every task is a `feature/<TASK-ID>-name` branch from `main`, merged by PR.
 - `production`: protected. Only the release owner merges `main` → `production`; that deploys.

@@ -1,0 +1,109 @@
+# Production stack for the DigitalOcean droplet (Doc 1, "DigitalOcean Droplet · Docker Compose").
+#
+#   Cloudflare (DNS + proxy, SSL Full strict) ──► caddy :80/:443 ──► api :8000 (private network)
+#                                                                    ├─► Supabase Postgres + Storage
+#                                                                    └─► Sepolia RPC (Alchemy / Infura)
+#   redis ◄─► worker (default queue) · signer (one queue per role wallet, concurrency 1) · beat (indexer, watchers)
+#
+# Only Caddy publishes ports. The database is Supabase (DATABASE_URL in .env), so there is no db container.
+# Usage on the droplet (see docs/deploy.md):
+#   cp .env.production.example .env    # fill in; never commit
+#   docker compose -f docker-compose.prod.yml up -d --build
+#   Normally GitHub Actions deploys (.github/workflows/deploy.yml): image from GHCR, then scripts/deploy.sh --pull.
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }   # keep a 25 GB droplet disk from filling with logs
+
+x-app: &app
+  image: ${API_IMAGE:-landchain-backend:latest}
+  build: .
+  env_file: .env
+  environment:
+    REDIS_URL: redis://redis:6379/0
+  restart: unless-stopped
+  logging: *logging
+  networks: [backend]
+
+services:
+  # One-shot job on every deploy: schema migrations + static files for the admin site and Swagger UI.
+  migrate:
+    <<: *app
+    command: sh -c "python manage.py migrate --noinput && python manage.py collectstatic --noinput"
+    restart: "no"
+    volumes: [static:/app/staticfiles]
+    depends_on:
+      redis: { condition: service_started }
+
+  api:
+    <<: *app
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+    expose: ["8000"]          # reachable by Caddy only; never published on the host
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8000/api/v1/health', headers={'Host': 'api'}), timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+      retries: 3
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_started }
+
+  worker:
+    <<: *app
+    command: celery -A config worker -l info -Q default --pool ${WORKER_POOL:-prefork} --concurrency ${WORKER_CONCURRENCY:-2}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_started }
+
+  signer:
+    <<: *app
+    command: celery -A config worker -l info -Q signer.registrar,signer.id_officer,signer.admin --pool solo -n signer@%h   # one task at a time: nonce order
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_started }
+
+  beat:
+    <<: *app
+    command: celery -A config beat -l info -s /tmp/celerybeat-schedule
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_started }
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    restart: unless-stopped
+    logging: *logging
+    networks: [backend]
+    volumes: [redis_data:/data]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    logging: *logging
+    networks: [backend]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"       # HTTP/3
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?set API_DOMAIN=api.<domain> in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - static:/srv/static:ro
+      - caddy_data:/data     # certificates: keep this volume or Let's Encrypt rate limits bite on redeploys
+      - caddy_config:/config
+    depends_on:
+      api: { condition: service_healthy }
+
+networks:
+  backend:
+
+volumes:
+  static:
+  redis_data:
+  caddy_data:
+  caddy_config:

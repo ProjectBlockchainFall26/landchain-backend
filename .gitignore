@@ -11,3 +11,7 @@ caddy_data/
 node_modules/
 .DS_Store
 var/
+
+# Word documents kept locally for context (team handbook Docs 1-3); not part of the repo
+*.docx
+~$*.docx

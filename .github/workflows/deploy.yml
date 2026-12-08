@@ -1,0 +1,80 @@
+name: Deploy
+
+# CD (Doc 2): every merge into `production` runs the CI checks, builds the image, pushes it to GHCR and deploys it
+# to the DigitalOcean droplet over SSH. "Run workflow" in the Actions tab redeploys a chosen ref by hand.
+on:
+  push:
+    branches: [production]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false   # never interrupt a deploy half way
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/projectblockchainfall26/landchain-backend   # GHCR names must be lowercase
+  APP_DIR: /opt/landchain
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: checks
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ env.IMAGE }}:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:production
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: SSH key and host
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Copy compose file, Caddyfile and deploy script
+        env:
+          TARGET: ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}
+        run: tar czf - docker-compose.prod.yml Caddyfile .env.production.example scripts/deploy.sh | ssh "$TARGET" "tar xzf - -C $APP_DIR"
+
+      - name: Pull image, migrate, restart, health check
+        env:
+          TARGET: ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          API_IMAGE: ${{ needs.build.outputs.image }}
+        run: |
+          # The job token can read the package for the length of this job only; log out again afterwards.
+          printf '%s' "$GHCR_TOKEN" | ssh "$TARGET" "docker login ghcr.io -u ${{ github.actor }} --password-stdin >/dev/null"
+          ssh "$TARGET" "cd $APP_DIR && API_IMAGE=$API_IMAGE ./scripts/deploy.sh --pull; status=\$?; docker logout ghcr.io >/dev/null; exit \$status"
