@@ -162,10 +162,19 @@ SITE_URI = os.environ.get("SITE_URI", "http://localhost:5173")
 
 # ---- CORS: bearer tokens, no cookies (spec section 4)
 CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:8080")
+CORS_ALLOWED_ORIGIN_REGEXES = env_list("CORS_ALLOWED_ORIGIN_REGEXES", "")   # Pages previews (Doc 1, 4.1)
 CORS_ALLOW_CREDENTIALS = False
 CORS_ALLOW_HEADERS = ["authorization", "content-type", "idempotency-key", "x-dev-user"]
 
 REQUIRE_OFFICER_MFA = env_bool("REQUIRE_OFFICER_MFA", False)
+
+# ---- Behind Caddy (docker-compose.prod.yml). Caddy terminates TLS and always sets X-Forwarded-Proto, so trust it
+# only when BEHIND_PROXY=true (never when Django is reachable directly, or a client could fake HTTPS).
+if env_bool("BEHIND_PROXY", False):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS", "")   # https://api.<domain>, for the /django-admin/ login
+SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = not DEBUG
+SECURE_CONTENT_TYPE_NOSNIFF = True
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
