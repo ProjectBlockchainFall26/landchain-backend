@@ -1,0 +1,87 @@
+# DEMO stack for the small droplet (E11): one API process, tasks inline (no worker/signer/beat), a local Ganache
+# chain with the LandChain contracts, and an indexer loop. Ganache's accounts are unlocked, so its RPC is never
+# exposed: private network + 127.0.0.1 only (deploy contracts through an SSH tunnel).
+#   docker compose -f docker-compose.demo.yml up -d
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+x-app: &app
+  image: ${API_IMAGE:-landchain-backend:demo-amd64}
+  env_file: .env
+  environment:
+    REDIS_URL: redis://redis:6379/0
+  restart: unless-stopped
+  logging: *logging
+  networks: [backend]
+  volumes:
+    - static:/app/staticfiles
+    - ./contracts-live:/app/contracts-live:ro
+
+services:
+  ganache:
+    image: trufflesuite/ganache:v7.9.2
+    command: >-
+      --server.host 0.0.0.0 --server.port 8545 --chain.chainId 1337 --chain.networkId 5777
+      --wallet.deterministic --wallet.totalAccounts 12 --wallet.defaultBalance 1000
+      --database.dbPath /data
+    environment: { NODE_OPTIONS: "--max-old-space-size=192" }
+    restart: unless-stopped
+    logging: *logging
+    networks: [backend]
+    ports: ["127.0.0.1:8545:8545"]
+    volumes: [ganache_data:/data]
+
+  migrate:
+    <<: *app
+    command: sh -c "python manage.py migrate --noinput && python manage.py collectstatic --noinput"
+    restart: "no"
+    depends_on: [redis]
+
+  api:
+    <<: *app
+    command: gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 1 --threads 4 --timeout 60
+    expose: ["8000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_started }
+
+  indexer:
+    <<: *app
+    command: python manage.py run_indexer --interval 3
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      ganache: { condition: service_started }
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes --maxmemory 48mb --maxmemory-policy allkeys-lru
+    restart: unless-stopped
+    logging: *logging
+    networks: [backend]
+    volumes: [redis_data:/data]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    logging: *logging
+    networks: [backend]
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      API_DOMAIN: ${API_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - static:/srv/static:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [api]
+
+networks:
+  backend:
+
+volumes:
+  static:
+  redis_data:
+  ganache_data:
+  caddy_data:
+  caddy_config:

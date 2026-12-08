@@ -1,3 +1,4 @@
+-- Superseded by supabase/migrations/ (apply with `supabase db push`). Kept for reference.
 -- Run once on the Supabase project (task A1, spec 5.6) in the SQL editor.
 create extension if not exists postgis;
 create extension if not exists pgcrypto;
