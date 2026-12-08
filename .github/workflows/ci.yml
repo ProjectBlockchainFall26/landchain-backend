@@ -5,6 +5,7 @@ on:
     branches: [main, production]
   push:
     branches: [main]
+  workflow_call:          # deploy.yml runs the same checks before building the production image
 
 jobs:
   test:
@@ -39,3 +40,17 @@ jobs:
       - run: python manage.py makemigrations --check --dry-run
       - run: pytest -q
       # TODO(D1): run the Postman collection with newman against a local server
+
+  # Doc 2 CI table: "Lint, pytest, Docker build" on every PR. Builds the production image (no push) so a broken
+  # Dockerfile is caught before it reaches production; the layer cache is shared with deploy.yml.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

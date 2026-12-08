@@ -291,23 +291,22 @@ Rules: the address must not be linked to another profile (`409 WALLET_IN_USE`); 
 
 ### 6.1 Contracts
 
-Solidity 0.8.20, OpenZeppelin 5.0.2, deployed in this order by `migrations/1_deploy_land_system.js`, which then calls `titles.setFeeLedger(fees)` and grants `REGISTRAR_ROLE` (Ganache account 0) and `ID_OFFICER_ROLE` (account 1). ABIs: `landchain-contracts/shared/abi/*.json`; addresses: `shared/deployments.local.json` (keyed by chain id, with `startBlock`). Local addresses (deterministic Ganache):
+Solidity 0.8.20, OpenZeppelin 5.0.2, deployed in this order by `migrations/1_deploy_land_system.js`, which then grants `REGISTRAR_ROLE` (Ganache account 0) and `ID_OFFICER_ROLE` (account 1). ABIs: `landchain-contracts/shared/abi/*.json`; addresses: `shared/deployments.local.json` (keyed by chain id, with `startBlock`). Local addresses (deterministic Ganache):
 
 | Contract | Local address (1337) | Writes | Reads the backend uses | Events |
 | --- | --- | --- | --- | --- |
 | `LandAccessControl` | `0xe78A0F7E598Cc8b0Bb87894B0F60dD2a88d6a8Ab` | `grantRole(role, account)`, `revokeRole` (admin only) | `rolesOf(addr) → (registrar, idOfficer)`, `isOfficer`, `hasRole`, `getRoleMember(role, i)`, `getRoleMemberCount`, `REGISTRAR_ROLE()`, `ID_OFFICER_ROLE()` | `RoleGranted`, `RoleRevoked`, `RoleAdminChanged` |
 | `IdentityRegistry` | `0x5b1869D9A4C187F2EAa108f3062412ecf0526b24` | `submitProfile(bytes32 cardHash, bool citizen)` (citizen), `verifyProfile(address)`, `rejectProfile(address)` (ID officer) | `profileOf(addr) → (status, citizen, cardHash, updatedAt)`, `isVerified`, `isCitizen`, `members()`, `memberCount`, `cardOwner(bytes32)`, `publicIdOf` | `ProfileSubmitted(who, cardHash, citizen)`, `ProfileVerified(who, by)`, `ProfileRejected(who, by)` |
-| `TitleRegistry` (ERC-721 "LandChain Ghana Title", `GLT`) | `0xCfEB869F69431e42cdB54A4F4f105C19C080A601` | `submitApplication(ApplicationInput)`, `requestTransfer(recordId, to)`, `cancelTransfer(transferId)` (citizen); `approveApplication(appId)`, `rejectApplication(appId, reason)`, `approveTransfer(transferId)`, `rejectTransfer(transferId, reason)` (registrar); `setFeeLedger` (admin, once) | `parcelCount`, `getParcel(recordId)`, `getBoundary`, `getDocs`, `ownerHistory`, `recordOfParcelId(string)`, `applicationCount`, `getApplication`, `transferCount`, `getTransfer`, `openTransferOf(recordId)`, `recordOfToken`, `titleCount`, ERC-721 views | `ApplicationSubmitted(appId, recordId, parcelId, applicant, pillars)`, `ApplicationApproved(appId, recordId, by)`, `ApplicationRejected(appId, recordId, by, reason)`, `TitleMinted(recordId, tokenId, owner)`, `TransferRequested(transferId, recordId, from, to)`, `TransferApproved(transferId, recordId, from, to, by)`, `TransferRejected(transferId, recordId, by, reason)`, `TransferCancelled(transferId, recordId)`, ERC-721 `Transfer` |
-| `FeeLedger` | `0x254dffcd3277C0b1660F6d42EFbB754edaBAbC2B` | `recordPayment(recordId, kind, amountPesewas, receiptHash) → paymentId` (registrar) | `paymentCount`, `getPayment(id)`, `paymentsOf(recordId)`, `isPaid(recordId, kind)`, `transferFeePaid(transferId)`, `receiptUsed(bytes32)` | `PaymentRecorded(paymentId, recordId, kind, amountPesewas, receiptHash, by)` |
+| `TitleRegistry` (ERC-721 "LandChain Ghana Title", `GLT`) | `0xCfEB869F69431e42cdB54A4F4f105C19C080A601` | `submitApplication(string parcelId, int32[] lats, int32[] lngs, bytes32 recordHash)`, `requestTransfer(recordId, to)`, `cancelTransfer(transferId)` (citizen); `approveApplication(appId)`, `rejectApplication(appId)`, `approveTransfer(transferId)`, `rejectTransfer(transferId)` (registrar) | `parcelCount`, `getParcel(recordId) → (parcelId, status, owner, tokenId, recordHash, registeredAt, updatedAt)`, `getBoundary`, `ownerHistory`, `recordOfParcelId(string)`, `applicationCount`, `getApplication`, `transferCount`, `getTransfer`, `openTransferOf(recordId)`, `recordOfToken`, `titleCount`, ERC-721 views | `ApplicationSubmitted(appId, recordId, parcelId, applicant, pillars, recordHash)`, `ApplicationApproved(appId, recordId, by)`, `ApplicationRejected(appId, recordId, by)`, `TitleMinted(recordId, tokenId, owner)`, `TransferRequested(transferId, recordId, from, to)`, `TransferApproved(transferId, recordId, from, to, by)`, `TransferRejected(transferId, recordId, by)`, `TransferCancelled(transferId, recordId)`, ERC-721 `Transfer` |
 
 Key contract behaviour the API must reflect:
 
 - `transferFrom` / `safeTransferFrom` always revert ("Titles move only through a registrar-approved transfer"). Never expose them.
 - Pending ≠ minted: an application creates a record with `tokenId = 0`; the NFT is minted on `approveApplication`.
-- Approval of a registration needs `FeeLedger.isPaid(recordId, StampDuty)` and `isPaid(recordId, FirstRegistration)`. Official search is recorded but not required.
-- Approval of a transfer needs `transferFeePaid(transferId)`; the transfer fee can only be recorded while a transfer is open (`openTransferOf(recordId) ≠ 0`) and is bound to that transfer.
-- A receipt hash can never be reused (`receiptUsed`), and non-transfer fee kinds can be recorded only once per record.
-- Rejecting an application frees its parcel ID and boundary for a corrected application (new record id).
+- **What is on chain (E10).** Only what proves a title: the parcel ID, the boundary (corner pillars in micro-degrees), the owner and every past owner, the status, the token id, and `recordHash`. Everything else (interest, allodial holder, region, location, plan number, GhanaPostGPS address, area, document fingerprints) is the off-chain `ParcelRecord` (7.1). `recordHash` = keccak256 of the record's canonical JSON (keys sorted at every level, no spaces, UTF-8, strings and integers only; see `landchain/registry/records.py` and `landchain-contracts/scripts/record.js`, which must agree byte for byte). It is fixed when the citizen signs the application, so anyone holding the record can recompute it and check nothing changed. Each record carries a random 16-byte `salt`, so equal details never give equal hashes and the hash can't be guessed from public details.
+- Fees and reasons for refusals are off chain too (9.7, 9.6, 9.8). The **backend** refuses `approveApplication` until Stamp duty and First registration receipts are recorded for the record hash, and `approveTransfer` until the Transfer fee for that transfer is recorded (`422 FEES_MISSING`, same sentences as the old contract reverts). Official search is recorded but not required.
+- A receipt number can never be reused, and non-transfer fee kinds can be recorded only once per record (database constraints, `409 CONFLICT`). A transfer fee can only be recorded while a transfer is open and is bound to it.
+- Rejecting an application frees its parcel ID and boundary for a corrected application (new record id, new record hash).
 - `Payment.payer` is the parcel's owner when the fee was recorded.
 - `TitleRegistry` is 20.6 KB of the 24 KB limit: any new on-chain feature belongs in a new contract.
 
@@ -315,7 +314,7 @@ Key contract behaviour the API must reflect:
 
 | Mode | Used for | How |
 | --- | --- | --- |
-| `backend:registrar` | `recordPayment`, `approveApplication`, `rejectApplication`, `approveTransfer`, `rejectTransfer` | Django signs with `REGISTRAR_SIGNER_KEY` (env var locally, KMS / Vault in production). The officer's Supabase user is recorded in `OfficerAction`. |
+| `backend:registrar` | `approveApplication`, `rejectApplication`, `approveTransfer`, `rejectTransfer` | Django signs with `REGISTRAR_SIGNER_KEY` (env var locally, KMS / Vault in production). The officer's Supabase user is recorded in `OfficerAction`. |
 | `backend:id_officer` | `verifyProfile`, `rejectProfile` | `ID_OFFICER_SIGNER_KEY` |
 | `backend:admin` | `grantRole`, `revokeRole` | `ADMIN_SIGNER_KEY` (holds `DEFAULT_ADMIN_ROLE`; locally Ganache account 0) |
 | `wallet` | `submitProfile`, `submitApplication`, `requestTransfer`, `cancelTransfer` | Contracts check `msg.sender` (owner / applicant / profile), so the citizen's own wallet must send. The API prepares the unsigned transaction; MetaMask sends it with `eth_sendTransaction`; the UI reports the hash back (6.3). |
@@ -377,21 +376,21 @@ Enum indices (on chain ↔ API string):
 | Enum | 0 | 1 | 2 | 3 |
 | --- | --- | --- | --- | --- |
 | `IdentityRegistry.Status` → `identity` | `none` | `pending` | `verified` | `rejected` |
-| `TitleRegistry.Interest` → `interest` | `Allodial` | `Customary freehold` | `Common-law freehold` | `Leasehold` |
+| `interest` (off-chain record, by name) | `Allodial` | `Customary freehold` | `Common-law freehold` | `Leasehold` |
 | `TitleRegistry.Status` → `status` | `pending` | `registered` | `transfer_pending` | `rejected` |
 | `TitleRegistry.Decision` → `decision` | `waiting` | `approved` | `rejected` | `cancelled` |
-| `FeeLedger.Kind` → `kind` | `Official search` | `Stamp duty` | `First registration` | `Transfer` |
+| `Payment.kind` (off chain) | `Official search` | `Stamp duty` | `First registration` | `Transfer` |
 
-Document types used by the UI (free-text `docType` on chain): `Site plan`\*, `Indenture`\*, `Search report`\*, `Consent / concurrence` (\* required by the UI; the contract does not require any).
+Document types used by the UI (free-text `doc_type` in the parcel record): `Site plan`\*, `Indenture`\*, `Search report`\*, `Consent / concurrence` (\* required by the UI; the contract does not require any).
 
 ### 6.5 Event indexer
 
 Replaces `chain/snapshot.ts`. A Celery beat task (every 2 s locally, 6 s on Sepolia) or a long-running management command `run_indexer`:
 
 1. Read `IndexerCursor(chain_id)`. First run starts at the deployment's `startBlock`.
-2. `to_block = head − CHAIN_CONFIRMATIONS`; process in batches of 2,000 blocks with `eth_getLogs` filtered by the four contract addresses.
+2. `to_block = head − CHAIN_CONFIRMATIONS`; process in batches of 2,000 blocks with `eth_getLogs` filtered by the three contract addresses.
 3. For each log in (block, logIndex) order: decode with the ABI, insert into `ChainEvent` (unique on `tx_hash, log_index`, so replays are safe), fetch the block timestamp once per block (cache), fetch the tx receipt once per tx for `gas_used`, `effective_gas_price`, `from` → `ChainTx`.
-4. Apply the event to the projection tables, and refresh the touched rows from view functions (`getParcel`, `getBoundary`, `getDocs`, `ownerHistory`, `getApplication`, `getTransfer`, `getPayment`, `profileOf`, `rolesOf`) so the projection always equals the contract state.
+4. Apply the event to the projection tables, and refresh the touched rows from view functions (`getParcel`, `getBoundary`, `ownerHistory`, `getApplication`, `getTransfer`, `profileOf`, `rolesOf`) so the projection always equals the contract state. The parcel's off-chain details and documents are copied from the `ParcelRecord` whose hash equals `recordHash` (a parcel whose record isn't in the database is indexed without details and logged).
 5. Write history rows, activity rows and notifications (section 12); link staged documents to the new record (job 13.4); mark matching intents `confirmed`.
 6. Save the cursor in the same database transaction.
 
@@ -403,15 +402,14 @@ Replaces `chain/snapshot.ts`. A Celery beat task (every 2 s locally, 6 s on Sepo
 | --- | --- | --- | --- |
 | `ProfileSubmitted` | upsert `ChainIdentity(address)` status pending | `submitProfile(0x1234abcd…, citizen)` from `who` |  |
 | `ProfileVerified` / `Rejected` | status verified / rejected | `verifyProfile(GH-…)` / `rejectProfile(GH-…)` from `by` |  |
-| `ApplicationSubmitted` | create `Parcel(record_id)` + boundary + docs, `Application(app_id)` | `submitApplication("GA-BRK-0015", 4 pillars)` | Application: "Applied by GH-…" |
+| `ApplicationSubmitted` | create `Parcel(record_id)` + boundary + record hash, details and docs from `ParcelRecord`, `Application(app_id)` | `submitApplication("GA-BRK-0015", 4 pillars, 0x1a2b3c4d…)` | Application: "Applied by GH-…" |
 | `ApplicationApproved` | application approved, decided\_by/at | `approveApplication(APP-15)` |  |
 | `TitleMinted` | parcel registered, token id, registered\_at, owner history [owner] |  | Registration: "Title GLT #15 minted to GH-…" |
-| `ApplicationRejected` | application rejected + reason; parcel rejected | `rejectApplication(APP-15, "reason")` | Rejected: "Rejected by the registrar: reason" |
+| `ApplicationRejected` | application rejected; reason from the officer's `OfficerAction` (off chain); parcel rejected | `rejectApplication(APP-15)` | Rejected: "Rejected by the registrar" (the reason goes only to the applicant) |
 | `TransferRequested` | create `TransferRequest`, parcel transfer\_pending | `requestTransfer("GA-BRK-0006", GH-…)` | Transfer requested: "GH-a asked to transfer to GH-b" |
 | `TransferApproved` | transfer approved; parcel owner = to, owners append, status registered | `approveTransfer(TRF-3)` | Transfer: "GH-a → GH-b, approved by the registrar" |
-| `TransferRejected` | transfer rejected + reason; parcel registered | `rejectTransfer(TRF-3, "reason")` | Transfer rejected: "Rejected by the registrar: reason" |
+| `TransferRejected` | transfer rejected; reason from `OfficerAction`; parcel registered | `rejectTransfer(TRF-3)` | Transfer rejected: "Rejected by the registrar" |
 | `TransferCancelled` | transfer cancelled; parcel registered | `cancelTransfer(TRF-3)` from the transfer's `from` | Transfer cancelled: "Cancelled by the owner" |
-| `PaymentRecorded` | create `Payment(payment_id)` from `getPayment` | `recordPayment("GA-BRK-0002", Stamp duty)` |  |
 | `RoleGranted` / `RoleRevoked` | update `ChainRole` | `grantRole(REGISTRAR_ROLE, 0x…)` |  |
 
 History and payments are shown only for the **current** record of each parcel ID (the frontend's `isCurrent`); older rejected records stay in the database and are reachable with `?record_id=`.
@@ -476,12 +474,27 @@ Enquiry                                      # replaces enquiries.ts (localStora
   ip_hash            char(64)                # sha256(ip + salt) for rate limiting / abuse
   created_at, read_at, answered_at
 
-PaymentReceipt                               # private side of a FeeLedger payment
-  payment_id         int pk                  # FeeLedger payment id (after indexing)
-  intent             fk TxIntent unique
+ParcelRecord                                 # E10: a parcel's details; TitleRegistry keeps keccak256 of `data`
+  record_hash        char(66) pk             # = recordHash on chain
+  parcel_id          varchar(11) index
+  data               jsonb                   # {version, parcel_id, interest, holder, region, location, plan_number,
+                                             #  gps_address, acres_x100, docs:[{doc_type, sha256}], salt}
+  applicant          fk Profile null; applicant_address char(42)
+  created_at                                 # written when the citizen applies; never wiped by a resync
+
+Payment                                      # E10: fees are off chain; the registrar records receipts here
+  payment_id         serial pk
+  record_hash        char(66) index          # the parcel's record (survives chain resets, never re-attaches)
+  kind               smallint                # Official search | Stamp duty | First registration | Transfer
+  amount_pesewas     bigint
+  receipt_hash       char(66) unique         # keccak256 of the trimmed, uppercased number: one use only
   receipt_no         varchar(64)             # plain receipt number, officers only
   consideration_ghs  numeric(14,2) null      # price paid, for stamp duty
   note               text null
+  payer_address, payer_public_id             # owner when recorded
+  recorded_by        char(42)                # registrar role wallet (shown as the office); recorded_by_profile fk
+  transfer_id        int null                # Transfer fee: the open transfer it pays for
+  at                 timestamptz
 
 TxIntent
   id                 "txi_" ULID pk
@@ -552,19 +565,18 @@ Parcel
   status             smallint
   owner_address      char(42); owner_public_id char(11)
   token_id           int null
+  record_hash        char(66) index          # TitleRegistry recordHash; details below are copied from ParcelRecord
   registered_at      timestamptz null; updated_at timestamptz
   boundary           geometry(Polygon, 4326)   # PostGIS, GIST index
   lats_micro int[]; lngs_micro int[]
   created_block, updated_block bigint
 
-ParcelDoc(record_id, position, doc_type, sha256)
+ParcelDoc(record_id, position, doc_type, sha256)                      # from ParcelRecord.data.docs
 OwnerHistory(record_id, position, address, public_id)                 # oldest first
 Application(app_id pk, record_id, applicant_address, applicant_public_id, created_at,
-            decision, decided_by, decided_at, reason)
+            decision, decided_by, decided_at, reason)                 # reason: off chain (OfficerAction)
 TransferRequest(transfer_id pk, record_id, from_address, from_public_id, to_address, to_public_id,
                 requested_at, decision, decided_by, decided_at, reason)
-Payment(payment_id pk, record_id, kind, amount_pesewas, receipt_hash, payer_address, payer_public_id,
-        recorded_by, at, transfer_id null, block_number, tx_hash)
 HistoryEvent(id, record_id, parcel_id, type, text, at, block_number, tx_hash)
 ```
 
@@ -820,8 +832,7 @@ Everything the frontend currently reads from `chain/config.ts` and `generated/de
   "contracts": {
     "LandAccessControl": "0xe78a0f7e598cc8b0bb87894b0f60dd2a88d6a8ab",
     "IdentityRegistry":  "0x5b1869d9a4c187f2eaa108f3062412ecf0526b24",
-    "TitleRegistry":     "0xcfeb869f69431e42cdb54a4f4f105c19c080a601",
-    "FeeLedger":         "0x254dffcd3277c0b1660f6d42efbb754edabac2b"
+    "TitleRegistry":     "0xcfeb869f69431e42cdb54a4f4f105c19c080a601"
   },
   "deployment": { "network": "development", "start_block": 0, "deployed_at": "2026-11-19T13:47:10.274Z" },
   "features": { "dev_unlocked_signing": true, "demo_accounts": true, "sms_relay": false },
@@ -1391,7 +1402,7 @@ The reason goes on chain (public). Tell officers in the UI not to put personal d
 
 `400 VALIDATION` / `422` "A reason is required to reject", "This application has already been decided".
 
-### 9.7 Fees and payments (FeeLedger)
+### 9.7 Fees and payments (off chain)
 
 #### `GET /fees/schedule` · Public
 
@@ -1434,9 +1445,9 @@ Suggested amount. Rules: search 163; stamp duty = round(price × rate), rate 0.2
 
 `403 PRIVATE` "Receipts are private. Only the owner and the Lands Commission can see what was paid for GA-BRK-0002."
 
-#### `POST /parcels/{parcel_id}/payments` · IsRegistrar · FeeLedger.recordPayment
+#### `POST /parcels/{parcel_id}/payments` · IsRegistrar · off chain
 
-The registrar records an official receipt from the Review Queue fee recorder. The receipt number is hashed (keccak256 of the trimmed, uppercased number) and the plain number is kept in `PaymentReceipt`. For `Transfer`, the contract binds the fee to the parcel's open transfer.
+The registrar records an official receipt from the Review Queue fee recorder. Since E10 this is a database write, not a transaction: no gas, no intent, the payment exists when the call returns. The receipt number is hashed (keccak256 of the trimmed, uppercased number) so it can't be used twice; the plain number is kept on the `Payment` for officers. For `Transfer`, the fee is bound to the parcel's open transfer. The owner gets a `payment_recorded` notification.
 
 ##### Request
 
@@ -1444,20 +1455,19 @@ The registrar records an official receipt from the Review Queue fee recorder. Th
 { "kind": "Stamp duty",                    // or "kind_index": 1
   "amount_ghs": "600.00",                  // > 0; if omitted, the suggested amount is used
   "receipt_no": "GRA-SD-2026-004411",
-  "consideration_ghs": "60000.00",         // stamp duty only, off chain
+  "consideration_ghs": "60000.00",         // stamp duty only
   "transfer_id": "TRF-3" }                 // optional check for Transfer: must equal the open transfer
 ```
 
-##### Response 202 / 200
+##### Response 201
 
 ```
-{ "intent": TxIntent (args_label "\"GA-BRK-0015\", Stamp duty", success_message "Stamp duty receipt recorded"),
-  "payment": Payment }                     // only with 200
+{ "payment": Payment }                     // block and tx_hash are null: nothing is sent to the chain
 ```
 
 ##### Errors
 
-`400` "Add the official receipt number" · `404` "Parcel GA-BRK-0099 does not exist" · `422 CHAIN_REVERT` "Amount must be greater than zero", "This receipt has already been recorded", "This fee is already recorded for the parcel", "There is no transfer waiting for this parcel", "The transfer fee is already recorded".
+`400` "Add the official receipt number", "Amount must be greater than zero" · `404` "Parcel GA-BRK-0099 does not exist" · `409 CONFLICT` "This receipt has already been recorded", "This fee is already recorded for the parcel", "There is no transfer waiting for this parcel", "The transfer fee is already recorded".
 
 ### 9.8 Transfers of ownership
 
@@ -1550,7 +1560,7 @@ Transfer review dialog.
 ##### Request
 
 ```
-{ "reason": "Indenture not signed by all family heads" }   // required, public on chain
+{ "reason": "Indenture not signed by all family heads" }   // required; off chain, shown only to the owner and officers
 ```
 
 ##### Response 202 / 200
@@ -1696,7 +1706,7 @@ Every contract call, newest first, including refused simulations (`RevertLog`) a
 | --- | --- |
 | `parcel` | substring of `args_label` (UI's "Filter by parcel") |
 | `from` | public ID |
-| `contract` | `IdentityRegistry | TitleRegistry | FeeLedger | LandAccessControl` |
+| `contract` | `IdentityRegistry | TitleRegistry | LandAccessControl` |
 | `status` | `Success | Reverted` |
 | `before`, `page_size` | pagination |
 
@@ -1704,7 +1714,7 @@ Every contract call, newest first, including refused simulations (`RevertLog`) a
 
 ```
 { "count": 186, "next": "…", "results": [ ActivityTx, … ],
-  "facets": { "contracts": ["IdentityRegistry", "TitleRegistry", "FeeLedger"],
+  "facets": { "contracts": ["IdentityRegistry", "TitleRegistry"],
               "people": [ PersonRef, … ] } }
 ```
 
@@ -1820,10 +1830,12 @@ Wipe the projection for the current chain and re-index from `startBlock`. Use af
 | 403 | `WALLET_REQUIRED`, `IDENTITY_NOT_VERIFIED`, `CANNOT_SIGN`, `CANNOT_ENQUIRE`, `MFA_REQUIRED` | Precondition on the caller |
 | 404 | `NOT_FOUND`, `FILE_NOT_IN_VAULT`, `TX_NOT_FOUND` |  |
 | 409 | `WALLET_IN_USE`, `WALLET_ALREADY_LINKED`, `WALLET_IS_OFFICER`, `INTENT_NOT_AWAITING`, `IDEMPOTENCY_CONFLICT` | State conflict off chain |
+| 409 | `CONFLICT` | Fee receipts (9.7): receipt already used, fee already recorded, no open transfer |
 | 410 | `INTENT_EXPIRED` |  |
 | 413 / 415 | `FILE_TOO_LARGE`, `UNSUPPORTED_MEDIA_TYPE` | Uploads |
 | 422 | `CHAIN_REVERT` | The contract refused (simulation or mined revert). `message` = `revert_reason` = the Solidity `require` sentence, shown to the user as is. |
 | 422 | `HASH_MISMATCH`, `TX_MISMATCH` |  |
+| 422 | `FEES_MISSING` | Approval before the required fee receipts are recorded (checked by the backend since E10): "Record the stamp duty receipt before approving", "Record the registration fee before approving", "Record the transfer fee before approving" |
 | 429 | `RATE_LIMITED` |  |
 | 503 | `CHAIN_UNAVAILABLE` | RPC unreachable: "Can't reach http://127.0.0.1:7545. Is the chain running?"; contracts missing: "This chain doesn't have the current LandChain contracts…" |
 | 503 | `SIGNER_UNAVAILABLE` | Role wallet missing, unfunded, or lost its on-chain role |
@@ -1848,18 +1860,14 @@ Revert reason extraction: port `revertReason()` from `chain/client.ts`. With web
 | A boundary can have at most 32 corner pillars | 400 |
 | All pillars must be inside Ghana | 400 |
 | This boundary is already registered | 422 |
-| Area must be greater than zero | 400 |
-| Name the allodial holder · Add the regional plan number from the site plan | 400 |
-| TitleRegistry.approveApplication | Only the registrar can approve a registration · Application not found · This application has already been decided · Record the stamp duty receipt before approving · Record the registration fee before approving | 403 · 404 · 422 · 422 · 422 |
-| TitleRegistry.rejectApplication | Only the registrar can reject a registration · A reason is required to reject · (as above) | 403 · 400 |
+| Add the hash of the parcel record | 400 (never happens: the server computes it) |
+| TitleRegistry.approveApplication | Only the registrar can approve a registration · Application not found · This application has already been decided | 403 · 404 · 422 (fees: checked by the backend first, `422 FEES_MISSING`) |
+| TitleRegistry.rejectApplication | Only the registrar can reject a registration · (as above) | 403 (the reason is required by the backend: 400) |
 | TitleRegistry.requestTransfer | Parcel does not exist · Only the owner can transfer this title · Only a registered title with no pending transfer can be transferred · You already own this title · The new owner must have a verified identity | 404 · 422 ×4 |
 | TitleRegistry.cancelTransfer | Transfer not found · This transfer has already been decided · Only the owner who asked can cancel this transfer | 404 · 422 · 422 |
-| TitleRegistry.approveTransfer | Only the registrar can approve a transfer · The new owner must have a verified identity · Record the transfer fee before approving | 403 · 422 · 422 |
-| TitleRegistry.rejectTransfer | Only the registrar can reject a transfer · A reason is required to reject | 403 · 400 |
-| TitleRegistry.setFeeLedger | Only the admin can connect the fee ledger · Fee ledger already set | Not exposed (migration only) |
+| TitleRegistry.approveTransfer | Only the registrar can approve a transfer · The new owner must have a verified identity | 403 · 422 (transfer fee: backend, `422 FEES_MISSING`) |
+| TitleRegistry.rejectTransfer | Only the registrar can reject a transfer | 403 (reason required by the backend: 400) |
 | TitleRegistry transfers (ERC-721) | Titles move only through a registrar-approved transfer | Not exposed |
-| FeeLedger.recordPayment | Only the registrar can record a payment · Parcel does not exist · Amount must be greater than zero · Add the official receipt number · This receipt has already been recorded · There is no transfer waiting for this parcel · The transfer fee is already recorded · This fee is already recorded for the parcel | 403 · 404 · 400 · 400 · 422 ×4 |
-| FeeLedger.getPayment | Payment not found | 404 |
 
 ## 11. Privacy rules (server side)
 
@@ -1896,7 +1904,7 @@ def shown_name(viewer: Profile | None, person_public_id: str) -> str | None:
 | Email, phone, card hash | ✗ | own | ✓ (identity queue) |
 | Which officer pressed a button (OfficerAction) | ✗ | ✗ | ✓ |
 
-Note: fee amounts and receipt hashes are public on chain (anyone with a node can read them). The API hides them as the UI does today; it is presentation privacy, not secrecy.
+Note (E10): fees, receipt numbers, the parcel details and refusal reasons are no longer on chain, so these rules are real secrecy, not just presentation. What anyone with a node can read: parcel IDs, boundaries, owner and past-owner addresses, statuses, card hashes and each record's hash. Application and transfer `reason` is shown only to viewers who pass `canSeePrivate` and to the applicant; public history says "Rejected by the registrar".
 
 ## 12. Notifications catalog
 
@@ -1914,7 +1922,7 @@ Created by the indexer, same texts as `snapshot.ts`.
 | TransferRequested | `transfer_requested_to_you` | to | GH-… asked to transfer GA-BRK-0006 to you | email/SMS |
 | TransferApproved | `transfer_received` / `transfer_approved` | to / from | GA-BRK-0006 is now registered to you / Transfer of GA-BRK-0006 approved | email/SMS |
 | TransferRejected | `transfer_rejected` | from | Transfer of GA-BRK-0006 was rejected: {reason} | email/SMS |
-| PaymentRecorded | `payment_recorded` | payer | Stamp duty receipt of GH¢ 600.00 recorded for GA-BRK-0015 | in-app |
+| Payment recorded (off chain) | `payment_recorded` | owner | Stamp duty receipt of GH¢ 600.00 recorded for GA-BRK-0015 | in-app |
 | Enquiry created | `enquiry_received` | owner | New enquiry about GA-BRK-0003 from Kojo Appiah. Open the title to read it. | email/SMS with message + contact |
 
 ## 13. Background jobs (Celery)
@@ -1973,7 +1981,7 @@ land-backend/
    ├─ indexer/             # IndexerCursor, ChainBlock, ChainEvent, ChainTx, handlers per event, run_indexer command
    ├─ registry/            # projection models: ChainIdentity, ChainRole, Parcel, ParcelDoc, OwnerHistory, Application,
    │                       # TransferRequest, HistoryEvent; parcels/applications/transfers/identity views; geo.py
-   ├─ fees/                # Payment (projection), PaymentReceipt, schedule.py (port of fees.ts), views
+   ├─ fees/                # Payment (off chain since E10), schedule.py (port of fees.ts), views
    ├─ documents/           # Document, storage.py (Supabase Storage), upload/url/check views, attach/cleanup tasks
    ├─ enquiries/           # Enquiry, views, relay task
    ├─ notifications/       # Notification, NotificationRead, views, relay
@@ -2016,7 +2024,7 @@ Screens keep calling `landchain.*` and reading `useChain()` / `useMe()`; only `s
 | `landchain.verifyIdentity(who, ok)` | `POST /identities/{who}/verify|reject?wait=true` |
 | `landchain.submitApplication(i)` + `putFile` | `POST /documents` ×N, then `POST /applications` → sign → `/submitted` |
 | `landchain.approveApplication`, `rejectApplication` | `POST /applications/{id}/approve|reject?wait=true` |
-| `landchain.recordPayment(parcel, kind, amount, receiptNo)` | `POST /parcels/{id}/payments?wait=true` |
+| `landchain.recordPayment(parcel, kind, amount, receiptNo)` | `POST /parcels/{id}/payments` (201, no transaction) |
 | `landchain.requestTransfer(parcel, to)` | `GET /identities/lookup` then `POST /transfers` → sign |
 | `landchain.cancelTransfer` | `POST /transfers/{id}/cancel` → sign |
 | `landchain.approveTransfer`, `rejectTransfer` | `POST /transfers/{id}/approve|reject?wait=true` |

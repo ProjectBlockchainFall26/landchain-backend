@@ -1,0 +1,7 @@
+{
+  "name": "landchain-api",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "vars": { "UPSTREAM": "https://139-59-183-58.sslip.io" }
+}
