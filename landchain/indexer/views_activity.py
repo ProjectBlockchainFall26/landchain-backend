@@ -17,7 +17,7 @@ from landchain.core.permissions import Public, viewer
 
 from .models import ChainTx
 
-CONTRACTS = ["IdentityRegistry", "TitleRegistry", "FeeLedger", "LandAccessControl"]
+CONTRACTS = ["IdentityRegistry", "TitleRegistry", "LandAccessControl"]
 
 
 def _eth(wei) -> str:

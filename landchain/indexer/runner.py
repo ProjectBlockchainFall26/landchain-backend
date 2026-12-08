@@ -20,7 +20,6 @@ from landchain.chain import client
 from landchain.chain import contracts as reg
 from landchain.chain.encoding import public_id
 from landchain.chain.service import confirm_indexed, jsonable
-from landchain.fees.models import Payment
 from landchain.registry.models import (
     Application,
     ChainIdentity,
@@ -90,7 +89,7 @@ def wipe(chain_id: int):
     from landchain.notifications.models import Notification
     Notification.objects.filter(source_event__isnull=False).delete()
     HistoryEvent.objects.all().delete()
-    Payment.objects.all().delete()
+    # Payment and ParcelRecord are off chain (E10): they survive a wipe and join the new rows by record hash.
     TransferRequest.objects.all().delete()
     Application.objects.all().delete()
     Parcel.objects.all().delete()
@@ -106,8 +105,7 @@ def wipe(chain_id: int):
 
 def _forget_old_chain(chain_id: int):
     """Intents still open against a chain that is gone (Ganache restarted, contracts redeployed) can never
-    confirm. A fresh Ganache reuses tx hashes and payment ids; service.claim_tx_hash and refresh_payment
-    move those over to the new rows."""
+    confirm. A fresh Ganache reuses tx hashes; service.claim_tx_hash moves those over to the new rows."""
     from landchain.chain.models import TxIntent
     TxIntent.objects.filter(chain_id=chain_id).exclude(status__in=TxIntent.FINAL).update(
         status="expired", error="The chain was reset before this transaction was confirmed")
@@ -169,9 +167,6 @@ def rebuild_all(block: int):
         handlers.refresh_application(app)
     for trf in range(1, t.functions.transferCount().call() + 1):
         handlers.refresh_transfer(trf)
-    fl = client.contract("FeeLedger")
-    for pay in range(1, fl.functions.paymentCount().call() + 1):
-        handlers.refresh_payment(pay)
     for addr in client.contract("IdentityRegistry").functions.members().call():
         handlers.refresh_identity(addr)
     handlers.refresh_roles()

@@ -61,16 +61,17 @@ def parcel_list_item(p: Parcel, ctx: Ctx, *, owners_count: int | None = None) ->
 
 
 def fees_summary(p: Parcel) -> dict:
-    pays = list(Payment.objects.filter(record_id=p.record_id))
+    pays = list(Payment.objects.filter(record_hash=p.record_hash or "-"))
     kinds = {x.kind_name for x in pays}
     return {"total_ghs": f"{sum(x.amount_pesewas for x in pays) / 100:.2f}", "count": len(pays),
             "stamp_duty_recorded": "Stamp duty" in kinds, "first_registration_recorded": "First registration" in kinds,
             "official_search_recorded": "Official search" in kinds}
 
 
-def missing_registration_fees(record_id: int) -> list[str]:
+def missing_registration_fees(p: Parcel) -> list[str]:
     from landchain.chain.encoding import FEE_KINDS
-    kinds = {FEE_KINDS[k] for k in Payment.objects.filter(record_id=record_id).values_list("kind", flat=True)}
+    kinds = {FEE_KINDS[k] for k in
+             Payment.objects.filter(record_hash=p.record_hash or "-").values_list("kind", flat=True)}
     return [k for k in REGISTRATION_REQUIRED if k not in kinds]
 
 
@@ -109,10 +110,13 @@ def parcel_detail(p: Parcel, ctx: Ctx) -> dict:
     out["application"] = ({
         "id": f"APP-{app.app_id}", "decision": app.decision_name, "applicant": ctx.ref(app.applicant_public_id),
         "created_at": iso(app.created_at), "decided_by": ctx.ref_addr(app.decided_by) if app.decided_by else None,
-        "decided_at": iso(app.decided_at), "reason": app.reason or None} if app else None)
+        "decided_at": iso(app.decided_at),
+        "reason": (app.reason or None) if private else None} if app else None)   # reasons are private (E10)
     out["open_transfer"] = transfer_obj(trf, ctx, parcel=p) if trf else None
     out["fees"] = fees_summary(p) if private else None
     out["visibility"] = "private" if private else "public"
+    from .records import verification
+    out["record"] = verification(p)
     out["viewer"] = viewer_flags(p, ctx, trf)
     addr = _title_address()
     explorer = EXPLORERS.get(settings.CHAIN_ID)
@@ -124,7 +128,7 @@ def parcel_detail(p: Parcel, ctx: Ctx) -> dict:
 
 def application_obj(a: Application, ctx: Ctx, *, parcel: Parcel | None = None) -> dict:
     parcel = parcel or a.parcel
-    missing = missing_registration_fees(parcel.record_id)
+    missing = missing_registration_fees(parcel)
     return {"id": f"APP-{a.app_id}", "app_id": a.app_id, "parcel_id": parcel.parcel_id, "record_id": parcel.record_id,
             "applicant": ctx.ref(a.applicant_public_id), "created_at": iso(a.created_at),
             "decision": a.decision_name, "decided_by": ctx.ref_addr(a.decided_by) if a.decided_by else None,
@@ -133,7 +137,8 @@ def application_obj(a: Application, ctx: Ctx, *, parcel: Parcel | None = None) -
 
 
 def transfer_fee_recorded(t: TransferRequest) -> bool:
-    return Payment.objects.filter(transfer_id=t.transfer_id, kind=3).exists()
+    return Payment.objects.filter(record_hash=t.parcel.record_hash or "-", transfer_id=t.transfer_id,
+                                  kind=3).exists()
 
 
 def transfer_obj(t: TransferRequest, ctx: Ctx, *, parcel: Parcel | None = None) -> dict:

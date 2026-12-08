@@ -1,7 +1,7 @@
 """Geometry (task C6, spec 6.4 and 9.5): area in acres, plots, Ghana box, overlap and duplicate checks.
 
 The area uses the frontend's formula (geo.ts areaAcres): shoelace area on a local projection around Berekuso,
-so the area shown before submitting equals the acresX100 stored on chain. Overlap uses PostGIS with touching
+so the area shown before submitting equals the acres_x100 in the parcel record (whose hash is on chain). Overlap uses PostGIS with touching
 edges allowed (ST_Intersects AND NOT ST_Touches), as in the frontend's strict segment test.
 """
 from __future__ import annotations

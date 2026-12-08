@@ -47,7 +47,7 @@ class ParcelsDetailReceiptView(APIView):
         if not privacy.can_see_private(me, p):
             raise Private(PRIVATE_MSG.format(pid=p.parcel_id))
         ctx = ctx_for(request)
-        pays = list(Payment.objects.filter(record_id=p.record_id).order_by("payment_id"))
+        pays = list(Payment.objects.filter(record_hash=p.record_hash or "-").order_by("payment_id"))
         txs = [t for t in ChainTx.objects.filter(record_ids__contains=[p.record_id]).order_by("block_number",
                                                                                               "tx_index")]
         owners = {o.address for o in p.owners.all()} | {p.owner_address, p.applicant_address}
@@ -66,7 +66,8 @@ class ParcelsDetailReceiptView(APIView):
         notes = ([f"On {name} this is test ETH with no real value. Officer transactions are paid by the Lands "
                   "Commission's own wallet."] if settings.CHAIN_ID != 1 else
                  ["Officer transactions are paid by the Lands Commission's own wallet."])
-        notes.append("Fee amounts are what the registrar recorded from the official receipts.")
+        notes.append("Fee amounts are what the registrar recorded from the official receipts. They are kept by the "
+                     "Lands Commission, not on chain, so recording them costs no gas.")
         return Response({
             "parcel": {"parcel_id": p.parcel_id, "title_no": p.token_id or None, "owner": ctx.ref(p.owner_public_id),
                        "plan_number": p.plan_number, "acres": acres_str(p.acres_x100), "interest": p.interest_name,

@@ -57,7 +57,7 @@ class ReviewQueueView(APIView):
             "applications": {"count": len(apps), "can_act": me.is_registrar, "items": [
                 {"id": f"APP-{a.app_id}", "parcel_id": a.parcel.parcel_id, "holder": a.parcel.holder,
                  "applicant": ctx.ref(a.applicant_public_id), "acres": acres_str(a.parcel.acres_x100),
-                 "created_at": iso(a.created_at), "fees_ready": not missing_registration_fees(a.parcel.record_id)}
+                 "created_at": iso(a.created_at), "fees_ready": not missing_registration_fees(a.parcel)}
                 for a in apps]},
             "transfers": {"count": len(trfs), "can_act": me.is_registrar, "items": [
                 {"id": f"TRF-{t.transfer_id}", "parcel_id": t.parcel.parcel_id, "from": ctx.ref(t.from_public_id),

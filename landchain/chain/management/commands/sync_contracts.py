@@ -7,7 +7,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 from landchain.chain import contracts
 
-FILES = ["deployments.local.json", "deployments.json", "demo-accounts.local.json"]
+FILES = ["deployments.local.json", "deployments.json", "demo-accounts.local.json", "demo-records.local.json"]
 
 
 class Command(BaseCommand):

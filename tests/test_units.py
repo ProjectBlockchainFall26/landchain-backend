@@ -28,6 +28,18 @@ def test_card_and_receipt_hashes():
     assert receipt_hash(" gra-sd-1 ") == receipt_hash("GRA-SD-1")
 
 
+def test_record_hash_matches_contracts_repo():
+    """E10: registry/records.py must hash exactly like landchain-contracts/scripts/record.js (same canonical JSON,
+    including non-ASCII names). The expected value was computed by record.js for this record."""
+    from landchain.registry.records import canonical, record_hash
+    r = {"version": 1, "parcel_id": "GA-BRK-0001", "holder": "Ɔdɔ Stool", "acres_x100": 620,
+         "docs": [{"sha256": "0xab", "doc_type": "Site plan"}], "salt": "0x00"}
+    assert canonical(r) == ('{"acres_x100":620,"docs":[{"doc_type":"Site plan","sha256":"0xab"}],"holder":"Ɔdɔ Stool",'
+                            '"parcel_id":"GA-BRK-0001","salt":"0x00","version":1}')
+    assert record_hash(r) == "0xc4a4d797a16a1977dc268388490bbc4ea937150ab723f6da3091739b63a68615"
+    assert record_hash({**r, "holder": "Someone else"}) != record_hash(r)
+
+
 def test_money_and_micro_degrees():
     from landchain.chain.encoding import cedi, ghs_str, pesewas, to_micro
     assert pesewas("1178") == 117800 and pesewas(Decimal("0.005")) == 1
